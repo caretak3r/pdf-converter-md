@@ -1,0 +1,22 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# Conversion output — 15 GB of derived markdown, regenerate with convert.py
+outputs/
+images/
+
+# Logs and session scratch
+*.log
+context-log.md
+research_scratchpad.md
+
+# Local agent tool config
+.factory/
