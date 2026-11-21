@@ -14,6 +14,12 @@ uv sync
 `convert.py` reads each PDF and writes markdown to `outputs/<name>/`. It records
 the result of each file in `outputs/converted.json`.
 
+Two PDFs in different directories can have the same name but different content.
+The PDF that the tool converted first keeps `outputs/<name>/`. Each other PDF goes
+to `outputs/<name>-<hash>/`, where `<hash>` is the first 8 characters of the
+SHA-256 of the file. The tool converts a copy that is identical byte for byte only
+one time.
+
 The tool first looks at the text layer of the PDF. Then it selects the extractors
 to use, from the least costly to the most costly:
 

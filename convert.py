@@ -5,6 +5,8 @@ PDF converter wrapper around mineru CLI.
 Features:
 - Tracks conversion state in converted.json (success/failed/never_attempted)
 - Skips PDFs that already have output directories
+- Gives a PDF that shares its file name with a different PDF its own
+  <stem>-<sha8> output dir; byte-identical copies convert once
 - Routes each PDF by whether it has an embedded text layer, then walks a
   cheapest-first ladder of extractors until one produces dense enough markdown
 - Processes PDFs sequentially (mineru spawns its own local API server per invocation)
@@ -13,11 +15,13 @@ Features:
 
 import argparse
 import fcntl
+import hashlib
 import json
 import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -98,6 +102,37 @@ def is_valid_pdf(path: Path) -> bool:
             return f.read(5) == PDF_MAGIC
     except OSError:
         return False
+
+
+def file_sha256(path: Path) -> str:
+    with open(path, "rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def unique_names(pdfs: list[Path], tracking: dict, alias_dir: Path) -> list[Path]:
+    """Give every distinct PDF its own stem, which keys both outputs/ and tracking.
+
+    Without this, a different paper.pdf elsewhere in the tree reads as already
+    converted. The file tracking recorded for a stem (else the first one seen)
+    keeps its name and byte-identical copies are dropped. Any other valid PDF is
+    symlinked in as <stem>-<sha8>.pdf, the name the KB service gives duplicate
+    uploads. A link, not just a key: mineru names its output dir after the file.
+    """
+    owners: dict[str, Path] = {}
+    named = []
+    for p in pdfs:
+        src = (tracking.get(p.stem) or {}).get("source_pdf")
+        owner = owners.setdefault(p.stem, Path(src) if src and Path(src).is_file() else p)
+        # A non-PDF (e.g. a git-lfs stub) gets no alias: there is nothing to convert.
+        if owner == p or not is_valid_pdf(p):
+            named.append(p)
+            continue
+        digest = file_sha256(p)
+        alias = alias_dir / f"{p.stem}-{digest[:8]}.pdf"
+        if digest != file_sha256(owner) and not alias.is_symlink():
+            alias.symlink_to(p)
+            named.append(alias)
+    return named
 
 
 def probe_pdf(pdf_path: Path, sample: int = 12) -> tuple[bool | None, int]:
@@ -336,6 +371,7 @@ def convert_one(
 ) -> tuple[Path, bool, str]:
     """Convert a single PDF by walking the extractor ladder. Returns (path, success, message)."""
     lock_path = lock_dir / f"{pdf_path.stem}.lock"
+    source = str(pdf_path.resolve())  # unique_names aliases are temp symlinks
 
     if not retry and is_already_converted(pdf_path, output_dir):
         return (pdf_path, True, "skipped (already converted)")
@@ -345,7 +381,7 @@ def convert_one(
         now = datetime.now(timezone.utc).isoformat()
         tracking[pdf_path.stem] = {
             "status": "invalid",
-            "source_pdf": str(pdf_path),
+            "source_pdf": source,
             "timestamp": now,
             "error": "not a valid PDF (bad magic bytes)",
         }
@@ -378,7 +414,7 @@ def convert_one(
                     "converter": name,
                     "pages": pages,
                     "text_layer": has_text,
-                    "source_pdf": str(pdf_path),
+                    "source_pdf": source,
                     "timestamp": now,
                 }
                 save_tracking(tracking, tracking_path)
@@ -399,7 +435,7 @@ def convert_one(
             "pages": pages,
             "text_layer": has_text,
             "md_chars": chars,
-            "source_pdf": str(pdf_path),
+            "source_pdf": source,
             "timestamp": now,
             "error": " | ".join(errors)[:400],
         }
@@ -471,11 +507,10 @@ def main():
         "-l", args.lang,
     ]
 
-    if single_file:
-        all_pdfs = [single_file]
-    else:
-        all_pdfs = find_pdfs(input_dir, args.recursive)
-    print(f"Found {len(all_pdfs)} PDF(s) in {input_dir}")
+    pdfs = [single_file] if single_file else find_pdfs(input_dir, args.recursive)
+    aliases = tempfile.TemporaryDirectory(prefix="convert-aliases-")  # removed when main() returns
+    all_pdfs = unique_names(pdfs, tracking, Path(aliases.name))
+    print(f"Found {len(pdfs)} PDF(s) in {input_dir} ({len(pdfs) - len(all_pdfs)} identical copies)")
 
     to_convert = [
         p for p in all_pdfs
