@@ -282,7 +282,7 @@ def _run_pymupdf(
     Drops display equations, so formula-heavy books are better served by a
     later mineru rung if this one comes back thin.
     """
-    out = output_dir / pdf_path.stem / "pymupdf"
+    out = output_dir / pdf_path.stem
     cmd = [
         sys.executable, "-c", _PYMUPDF_WORKER,
         str(pdf_path), str(out), str(PYMUPDF_GRAPHICS_LIMIT),
